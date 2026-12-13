@@ -82,7 +82,9 @@ jobs:
           cp -r ../patch-repo/patches /tmp/patch-run
           if python3 /tmp/patch-run/apply-patches.py .; then
             echo "✅ 上游补丁通过，开始构建..."
-            if ./gradlew assembleRelease -PabiFilters=arm64-v8a --stacktrace; then
+            echo "🔄 同步 Rust 依赖锁（核心仓库版本领先，需按新依赖解析）..."
+            ( cd plain-rs && cargo update --quiet ) || echo "⚠️ cargo update 失败，沿用现有锁文件"
+            if ./gradlew assembleGithubRelease -PabiFilters=arm64-v8a --stacktrace; then
               SUCCESS="upstream-main"
               echo "🎉 上游 main 构建成功"
             else
