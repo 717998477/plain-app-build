@@ -78,33 +78,43 @@ def patch_feature_type():
         return False
     s = read(p)
     orig = s
-    # has(): 在函数开头注入 CHECK_UPDATES/DONATION 短路
+    # 上游是否还有 DONATION 枚举项（新版已删除）
+    enum_file = P("shared/src/commonMain/kotlin/com/ismartcoding/plain/platform/system/AppFeatureType.kt")
+    has_donation = os.path.exists(enum_file) and "DONATION" in read(enum_file)
+    guards = "    if (this == AppFeatureType.CHECK_UPDATES) return false\n"
+    if has_donation:
+        guards += "    if (this == AppFeatureType.DONATION) return false\n"
+
+    # 形态 A（新，2026-12）：fun AppFeatureType.has(): Boolean = has(getDeviceCapabilities())
+    s = s.replace(
+        "fun AppFeatureType.has(): Boolean = has(getDeviceCapabilities())",
+        "fun AppFeatureType.has(): Boolean {\n" + guards + "    return has(getDeviceCapabilities())\n}",
+    )
+    # 形态 B（旧）：requiredCapability 表达式体
     s = re.sub(
         r"fun AppFeatureType\.has\(\): Boolean = requiredCapability\(\)\?\.let\s*\{ it in getDeviceCapabilities\(\) \} \?: true",
-        "fun AppFeatureType.has(): Boolean {\n"
-        "    if (this == AppFeatureType.CHECK_UPDATES) return false\n"
-        "    if (this == AppFeatureType.DONATION) return false\n"
-        "    return requiredCapability()?.let { it in getDeviceCapabilities() } ?: true\n"
-        "}",
+        "fun AppFeatureType.has(): Boolean {\n" + guards + "    return requiredCapability()?.let { it in getDeviceCapabilities() } ?: true\n}",
+        s,
+    )
+    # 内部 overload（若存在）
+    s = re.sub(
+        r"internal fun AppFeatureType\.has\(capabilities: Collection<Capability>\): Boolean =\s*\n?\s*requiredCapability\(\)\?\.let \{ it in capabilities \} \?: true",
+        "internal fun AppFeatureType.has(capabilities: Collection<Capability>): Boolean {\n" + guards + "    return requiredCapability()?.let { it in capabilities } ?: true\n}",
         s,
     )
     s = re.sub(
         r"fun AppFeatureType\.has\(capabilities: Collection<Capability>\): Boolean = requiredCapability\(\)\?\.let\s*\{ it in capabilities \} \?: true",
-        "fun AppFeatureType.has(capabilities: Collection<Capability>): Boolean {\n"
-        "    if (this == AppFeatureType.CHECK_UPDATES) return false\n"
-        "    return requiredCapability()?.let { it in capabilities } ?: true\n"
-        "}",
+        "fun AppFeatureType.has(capabilities: Collection<Capability>): Boolean {\n" + guards + "    return requiredCapability()?.let { it in capabilities } ?: true\n}",
         s,
     )
-    if s != orig and "CHECK_UPDATES) return false" in s and "DONATION) return false" in s:
+    if s != orig:
         write(p, s)
-        record("feature-type", True, "CHECK_UPDATES/DONATION 已禁用")
-        return True
-    if "CHECK_UPDATES) return false" in s and "DONATION) return false" in s:
-        record("feature-type", True, "已打过补丁（幂等）")
-        return True
-    record("feature-type", False, "has() 结构不匹配，未应用")
-    return False
+    ok = "CHECK_UPDATES) return false" in s
+    if ok:
+        record("feature-type", True, "CHECK_UPDATES 已禁用" + ("/DONATION 已禁用" if has_donation else ""))
+    else:
+        record("feature-type", False, "has() 结构不匹配，未应用")
+    return ok
 
 # ---------- 3. SettingsPage.kt：移除官方板块 ----------
 def patch_settings_page():
@@ -114,68 +124,65 @@ def patch_settings_page():
         return False
     s = read(p)
     orig = s
-    # 删除 import
     for imp in ["import com.ismartcoding.plain.ui.components.PDonationBanner\n",
                 "import com.ismartcoding.plain.ui.components.PExploreBanner\n"]:
         s = s.replace(imp, "")
-    lines = s.splitlines(keepends=True)
-    # 策略1：整段删除 "if (AppFeatureType.DONATION.has()) { ... } else { ... }"（括号计数）
-    def remove_block(start_line, all_lines):
+
+    def remove_if_block(text, cond_marker):
+        """按括号计数整段删除以 cond_marker 开头的 if/else 块"""
+        idx = text.find(cond_marker)
+        if idx < 0:
+            return text, False
+        line_start = text.rfind("\n", 0, idx) + 1
         depth = 0
-        k = start_line
-        while k < len(all_lines):
-            depth += all_lines[k].count("{") - all_lines[k].count("}")
-            if depth == 0:
-                return k + 1
+        k = idx
+        started = False
+        while k < len(text):
+            ch = text[k]
+            if ch == "{":
+                depth += 1
+                started = True
+            elif ch == "}":
+                depth -= 1
+                if started and depth == 0:
+                    # 吃掉同行剩余（如 else { ... } 已并入深度）；继续检查是否有 else
+                    rest = text[k + 1:k + 60]
+                    m = re.match(r"\s*else\s*\{", rest)
+                    if m:
+                        k = k + 1 + m.end() - 1
+                        depth = 1
+                        started = True
+                        continue
+                    end_pos = k + 1
+                    while end_pos < len(text) and text[end_pos] in " \t":
+                        end_pos += 1
+                    if end_pos < len(text) and text[end_pos] == "\n":
+                        end_pos += 1
+                    return text[:line_start] + text[end_pos:], True
             k += 1
-        return len(all_lines)
-    i = 0
-    removed = False
-    while i < len(lines):
-        if "if (AppFeatureType.DONATION.has())" in lines[i]:
-            end = remove_block(i, lines)
-            lines = lines[:i] + lines[end:]
-            removed = True
-            break
-        i += 1
-    s = "".join(lines)
-    # 策略2：仍残留 PDonationBanner/PExploreBanner（单 item 结构）则删其 item 块
-    if "PDonationBanner" in s or "PExploreBanner" in s:
-        lines = s.splitlines(keepends=True)
-        new_lines = []
-        i = 0
-        while i < len(lines):
-            if ("PDonationBanner" in lines[i] or "PExploreBanner" in lines[i]) and not removed:
-                j = len(new_lines) - 1
-                start = None
-                while j >= 0:
-                    if "item {" in new_lines[j] or "item{" in new_lines[j]:
-                        start = j
-                        break
-                    j -= 1
-                if start is None:
-                    removed = True
-                    i += 1
-                    continue
-                end = remove_block(start, lines)
-                new_lines = new_lines[:start]
-                i = end
-                removed = True
-            else:
-                new_lines.append(lines[i])
-                i += 1
-        s = "".join(new_lines)
+        return text, False
+
+    # 新结构（2026-12）：if (buildChannel != AppChannelType.GOOGLE.name) { } else { item { PExploreBanner... } }
+    if "PExploreBanner" in s or "PDonationBanner" in s:
+        for marker in ["if (buildChannel != AppChannelType.GOOGLE.name)",
+                       "if (AppFeatureType.DONATION.has())"]:
+            s2, done = remove_if_block(s, marker)
+            if done:
+                s = s2
+                break
+
+    # 兜底：仍残留则删掉 banner 调用行本身
+    if "PExploreBanner" in s or "PDonationBanner" in s:
+        s = re.sub(r"^[ \t]*(PDonationBanner|PExploreBanner)\([^\n]*\)\n", "", s, flags=re.M)
+
     if s != orig:
         write(p, s)
-        banned = ("PDonationBanner" in s or "PExploreBanner" in s or "AppFeatureType.DONATION.has()" in s)
-        record("settings-page", not banned, "官方板块已移除" if not banned else "残留未清干净")
-        return not banned
-    banned = ("PDonationBanner" in s or "PExploreBanner" in s or "AppFeatureType.DONATION.has()" in s)
+    banned = ("PDonationBanner(" in s or "PExploreBanner(" in s or "AppFeatureType.DONATION.has()" in s)
     if not banned:
-        record("settings-page", True, "已是定制状态（幂等）")
-        return True
-    record("settings-page", False, "banner 块结构未匹配，引用仍存在")
-    return False
+        record("settings-page", True, "官方板块已移除" if s != orig else "已是定制状态（幂等）")
+    else:
+        record("settings-page", False, "banner 块结构未匹配，引用仍存在")
+    return not banned
 
 # ---------- 4. SettingsCardItems.kt：新增隐藏开关 ----------
 def patch_settings_card():
