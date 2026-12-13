@@ -149,7 +149,8 @@ def patch_settings_page():
                     rest = text[k + 1:k + 60]
                     m = re.match(r"\s*else\s*\{", rest)
                     if m:
-                        k = k + 1 + m.end() - 1
+                        # rest 从 k+1 开始；跳过已计入的 else 左括号，depth 重置为 1
+                        k = k + 1 + m.end()
                         depth = 1
                         started = True
                         continue
@@ -210,6 +211,9 @@ def patch_settings_card():
             last_import = max(i for i, l in enumerate(lines) if l.startswith("import "))
             lines.insert(last_import + 1, imp)
             s = "".join(lines)
+    # 开关组件：上游新版用 PSwitch，旧版用 Compose Switch
+    switch_name = "PSwitch" if ("import com.ismartcoding.plain.ui.components.PSwitch" in s
+                                or os.path.exists(P("shared/src/commonMain/kotlin/com/ismartcoding/plain/ui/components/PSwitch.kt"))) else "Switch"
     # 在函数末尾（最后一个 } 前）插入开关块
     rstrip = s.rstrip()
     if rstrip.endswith("}"):
@@ -221,7 +225,7 @@ def patch_settings_card():
             "            title = stringResource(Res.string.hide_from_recents),\n"
             "            subtitle = stringResource(Res.string.hide_from_recents_desc),\n"
             "        ) {\n"
-            "            Switch(\n"
+            f"            {switch_name}(\n"
             "                checked = hiddenFromRecents,\n"
             "                onCheckedChange = {\n"
             "                    hiddenFromRecents = it\n"
