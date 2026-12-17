@@ -322,9 +322,14 @@ def patch_strings():
                     s = s.replace(m.group(1), m.group(1) + f'    <string name="{name}">{val}</string>\n')
                     changed = True
                 else:
-                    m2 = re.search(r'(\s*</resources>\s*$)', s)
-                    if m2:
-                        s = s.replace(m2.group(1), f'    <string name="{name}">{val}</string>\n' + m2.group(1))
+                    # 无 logs 锚点：按行插到 </resources> 之前，保持 XML 排版干净
+                    idx = s.rfind("</resources>")
+                    if idx < 0:
+                        m2 = re.search(r'(\s*</resources>\s*$)', s)
+                        idx = m2.start() if m2 else -1
+                    if idx >= 0:
+                        head = s[:idx].rstrip("\n")
+                        s = head + f'\n    <string name="{name}">{val}</string>\n' + s[idx:]
                         changed = True
         if changed:
             write(p, s)
