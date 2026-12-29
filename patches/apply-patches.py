@@ -309,9 +309,15 @@ def patch_main_app():
 
 # ---------- 7. 字符串词条 ----------
 def patch_strings():
+    """向 shared 的 composeResources 补齐自定义词条。
+
+    上游 4.0.16 起有 checkStringResources 校验：English(values) 里的每个 key
+    必须在所有语言目录（含 locales_config 声明的）里都存在，否则构建失败。
+    因此这里把词条写入全部 values-* 目录：中文目录用中文，其余语言用英文兜底。
+    """
     def add(p, entries):
         if not os.path.exists(p):
-            return False
+            return None
         s = read(p)
         changed = False
         for name, val in entries:
@@ -322,7 +328,6 @@ def patch_strings():
                     s = s.replace(m.group(1), m.group(1) + f'    <string name="{name}">{val}</string>\n')
                     changed = True
                 else:
-                    # 无 logs 锚点：按行插到 </resources> 之前，保持 XML 排版干净
                     idx = s.rfind("</resources>")
                     if idx < 0:
                         m2 = re.search(r'(\s*</resources>\s*$)', s)
@@ -333,24 +338,41 @@ def patch_strings():
                         changed = True
         if changed:
             write(p, s)
-        # 最终校验：所有词条必须实际存在
         return all(f'name="{name}"' in s for name, _ in entries)
-    ok1 = add(P("shared/src/commonMain/composeResources/values/strings_settings.xml"),
-              [("hide_from_recents", "Hide from recent apps"),
-               ("hide_from_recents_desc", "Hide this app from the recent apps list")])
-    ok2 = add(P("shared/src/commonMain/composeResources/values-zh-rCN/strings_settings.xml"),
-              [("hide_from_recents", "在最近任务中隐藏"),
-               ("hide_from_recents_desc", "从最近任务列表中隐藏此应用")])
-    ok3 = add(P("shared/src/commonMain/composeResources/values/strings_network.xml"),
-              [("custom_port", "Custom port"),
-               ("invalid_port", "Invalid port (1-65535)")])
-    ok4 = add(P("shared/src/commonMain/composeResources/values-zh-rCN/strings_network.xml"),
-              [("custom_port", "自定义端口"),
-               ("invalid_port", "无效端口 (1-65535)")])
-    if ok1 and ok2 and ok3 and ok4:
-        record("strings", True, "中英文词条就绪（含自定义端口）")
+
+    BASE = P("shared/src/commonMain/composeResources")
+    groups = [
+        ("strings_settings.xml",
+         [("hide_from_recents", "Hide from recent apps"),
+          ("hide_from_recents_desc", "Hide this app from the recent apps list")],
+         [("hide_from_recents", "在最近任务中隐藏"),
+          ("hide_from_recents_desc", "从最近任务列表中隐藏此应用")]),
+        ("strings_network.xml",
+         [("custom_port", "Custom port"),
+          ("invalid_port", "Invalid port (1-65535)")],
+         [("custom_port", "自定义端口"),
+          ("invalid_port", "无效端口 (1-65535)")]),
+    ]
+    ok = True
+    checked = 0
+    locale_dirs = sorted(d for d in os.listdir(BASE)
+                         if os.path.isdir(os.path.join(BASE, d)) and
+                         (d == "values" or d.startswith("values-")))
+    for fname, en, zh in groups:
+        for d in locale_dirs:
+            p = os.path.join(BASE, d, fname)
+            entries = zh if d in ("values-zh-rCN", "values-zh-rTW", "values-zh") else en
+            res = add(p, entries)
+            if res is None:
+                # 该语言没有这个命名空间文件 → 跳过；由本地校验脚本兜底判断
+                continue
+            checked += 1
+            if not res:
+                ok = False
+    if ok:
+        record("strings", True, f"词条已写入 {checked} 个语言文件（中文目录用中文，其余英文兜底）")
         return True
-    record("strings", False, "strings xml 缺失")
+    record("strings", False, "部分语言文件词条写入失败")
     return False
 
 # ---------- 8. build.gradle.kts：压缩配置 + 去 LeakCanary ----------
