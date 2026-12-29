@@ -66,6 +66,16 @@ jobs:
         with:
           workspaces: src/plain-rs -> src/target
 
+      - name: Ensure pinned Rust toolchain and android target
+        working-directory: src
+        run: |
+          # 上游 rust-toolchain.toml 钉了具体 channel，必须为其装 android 目标
+          rustup toolchain install --no-self-update || true
+          TC=$(rustup show active-toolchain | awk '{print $1}')
+          echo "active toolchain: $TC"
+          rustup target add aarch64-linux-android --toolchain "$TC"
+          rustc -vV | head -2
+
       - name: Grant execute permission for gradlew
         working-directory: src
         run: chmod +x ./gradlew
